@@ -12,16 +12,15 @@ import (
 
 // attachDesktop 装配系统托盘与全局热键：关闭窗口即退出程序，
 // 需要临时收起窗口时用快捷键 Ctrl+Alt+M 隐藏，再从快捷键或托盘菜单恢复。
-func attachDesktop(a fyne.App, w fyne.Window) {
-	hidden := false
+func attachDesktop(a fyne.App, w fyne.Window, gate *refreshGate) {
 	show := func() {
-		hidden = false
+		gate.setHidden(false)
 		w.Show()
 		w.RequestFocus()
 	}
 	hide := func() {
 		saveWindowState(w, a.Preferences())
-		hidden = true
+		gate.setHidden(true)
 		w.Hide()
 	}
 
@@ -38,7 +37,7 @@ func attachDesktop(a fyne.App, w fyne.Window) {
 
 	stopHotkey, err := hotkey.Start(func() {
 		fyne.Do(func() {
-			if hidden {
+			if gate.hidden.Load() {
 				show()
 			} else {
 				hide()

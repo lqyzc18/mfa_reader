@@ -3,6 +3,8 @@ package qrscan
 import (
 	"bytes"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"strings"
 	"testing"
@@ -51,6 +53,44 @@ func TestFromImageDecodesSmallQR(t *testing.T) {
 func TestFromReaderRejectsNonImage(t *testing.T) {
 	if _, err := FromReader(strings.NewReader("not an image")); err == nil {
 		t.Fatal("非图片内容应返回错误")
+	}
+}
+
+func TestFitLongEdge(t *testing.T) {
+	small := image.NewRGBA(image.Rect(0, 0, 100, 80))
+	if got := fitLongEdge(small, decodeMaxEdge); got != small {
+		t.Fatal("小图应原样返回")
+	}
+
+	// 副屏截图的 Bounds 不一定从原点开始。
+	large := image.NewRGBA(image.Rect(1920, 0, 1920+2560, 1440))
+	got := fitLongEdge(large, 1280)
+	b := got.Bounds()
+	if b.Dx() != 1280 || b.Dy() != 720 {
+		t.Fatalf("缩放尺寸 = %v，期望 1280x720", b)
+	}
+}
+
+func TestFromImageDecodesQROnLargeCanvas(t *testing.T) {
+	const content = "otpauth://totp/Test:user?secret=JBSWY3DPEHPK3PXP&issuer=Test"
+	qrImg, _, err := image.Decode(bytes.NewReader(encodeQR(t, content, 256)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	draw.Draw(canvas, canvas.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	qb := qrImg.Bounds()
+	draw.Draw(canvas, qb.Add(image.Pt(80, 80)), qrImg, qb.Min, draw.Over)
+
+	scaled := fitLongEdge(canvas, decodeMaxEdge)
+	if scaled == canvas {
+		t.Fatal("大图应先缩小")
+	}
+	if text, err := decode(scaled); err != nil || text != content {
+		t.Fatalf("缩小后应能识别，got %q, %v", text, err)
+	}
+	if got, err := FromImage(canvas); err != nil || got != content {
+		t.Fatalf("FromImage = %q, %v; want %q", got, err, content)
 	}
 }
 

@@ -49,18 +49,23 @@ func showImportDialog(ctx *appContext) {
 			if err != nil || rc == nil {
 				return
 			}
-			defer rc.Close()
-			text, decErr := qrscan.FromReader(rc)
-			if decErr != nil {
-				dialog.NewInformation("导入失败", decErr.Error(), ctx.window).Show()
-				return
-			}
-			accs, err := storage.ParseQRText(text)
-			if err != nil {
-				dialog.NewInformation("导入失败", err.Error(), ctx.window).Show()
-				return
-			}
-			finishImport(ctx, d, accs)
+			// 解码在后台做：大图上的 TRY_HARDER 会卡几秒，不能占着 UI 线程。
+			go func() {
+				defer rc.Close()
+				text, decErr := qrscan.FromReader(rc)
+				fyne.Do(func() {
+					if decErr != nil {
+						dialog.NewInformation("导入失败", decErr.Error(), ctx.window).Show()
+						return
+					}
+					accs, parseErr := storage.ParseQRText(text)
+					if parseErr != nil {
+						dialog.NewInformation("导入失败", parseErr.Error(), ctx.window).Show()
+						return
+					}
+					finishImport(ctx, d, accs)
+				})
+			}()
 		}, ctx.window)
 		fd.SetFilter(fynestorage.NewExtensionFileFilter([]string{".png", ".jpg", ".jpeg", ".bmp", ".gif"}))
 		fd.Show()

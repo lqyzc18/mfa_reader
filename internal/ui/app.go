@@ -37,11 +37,12 @@ func (ctx *appContext) currentFilter() string {
 
 func SetupMainWindow(a fyne.App, w fyne.Window, store *storage.Store) {
 	restoreWindowSize(w, a.Preferences())
-	attachDesktop(a, w)
-	buildMainUI(a, w, store)
+	gate := newRefreshGate()
+	attachDesktop(a, w, gate)
+	buildMainUI(a, w, store, gate)
 }
 
-func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store) {
+func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *refreshGate) {
 	stopCh := make(chan struct{})
 	var windowClosed atomic.Bool
 
@@ -154,19 +155,17 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store) {
 			keepOffset = scrollList.Offset.Y
 		}
 
-		listVBox.Objects = nil
-
 		accountsCopy := ctx.store.Snapshot()
-		matched := 0
 		now := time.Now()
+		// 先在锁外把卡片造好，再一次性换上。Container.Add 每次都会 Refresh，
+		// 搜索、置顶时账号一多就会把同一棵树重绘很多遍。
+		roots := make([]fyne.CanvasObject, 0, len(accountsCopy))
+		nextCards := make([]*accountCard, 0, len(accountsCopy))
 
-		cardsMu.Lock()
-		cards = cards[:0]
 		for _, acc := range accountsCopy {
 			if !acc.MatchName(filter) {
 				continue
 			}
-			matched++
 
 			currentAcc := acc
 			card, root := newAccountCard(accountCardOptions{
@@ -208,17 +207,21 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store) {
 					moveAccount(ctx, currentAcc, 1, "已在分组底部")
 				},
 			})
-			listVBox.Add(root)
-			cards = append(cards, card)
+			roots = append(roots, root)
+			nextCards = append(nextCards, card)
 		}
+
+		cardsMu.Lock()
+		cards = nextCards
 		cardsMu.Unlock()
+		listVBox.Objects = roots
 
 		emptyHint.Hide()
 		emptySearchHint.Hide()
 		switch {
 		case len(accountsCopy) == 0:
 			emptyHint.Show()
-		case matched == 0:
+		case len(nextCards) == 0:
 			emptySearchHint.Show()
 		}
 
@@ -299,6 +302,7 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store) {
 		cardsMu: &cardsMu,
 		cards:   &cards,
 		gen:     gen,
+		gate:    gate,
 	}
 	go refresher.run(stopCh, func() bool { return windowClosed.Load() })
 }

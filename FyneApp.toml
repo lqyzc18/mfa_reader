@@ -5,4 +5,12 @@ Icon = "icon.png"
 Name = "虚拟MFA"
 ID = "com.lqyzc18.mfa_reader"
 Version = "2.9.0"
-Build = 20
+Build = 21
+
+[Development]
+Author = "lqyzc18"
+Source = "https://github.com/lqyzc18/mfa_reader"
+
+[Release]
+Author = "lqyzc18"
+Source = "https://github.com/lqyzc18/mfa_reader"

@@ -262,7 +262,7 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 			fyne.NewMenuItem("导入...", func() { showImportDialog(ctx) }),
 			fyne.NewMenuItem("导出...", func() { showExportDialog(ctx) }),
 			fyne.NewMenuItem("关于", func() {
-				dialog.NewInformation(WindowTitle, "全局快捷键 Ctrl+Alt+M 显示或隐藏窗口；关闭窗口即退出程序。", myWindow).Show()
+				dialog.NewInformation(WindowTitle, aboutMessage(a.Metadata()), myWindow).Show()
 			}),
 		)
 		widget.ShowPopUpMenuAtRelativePosition(m, myWindow.Canvas(), fyne.NewPos(0, menuBtn.Size().Height), menuBtn)

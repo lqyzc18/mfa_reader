@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
+
 	"fyne.io/fyne/v2"
 
 	"mfa_reader/internal/winpos"
@@ -8,6 +11,34 @@ import (
 
 // WindowTitle 是主窗口标题：窗口创建、标题栏与 winpos 的按标题定位共用同一取值。
 const WindowTitle = "虚拟MFA"
+
+// appAuthor 是关于对话框里的作者。打包元数据未带 Author 时用它。
+const appAuthor = "lqyzc18"
+
+// appSource 是项目开源地址。打包元数据未带 Source 时用它。
+const appSource = "https://github.com/lqyzc18/mfa_reader"
+
+// aboutMessage 拼关于对话框的正文：版本来自应用元数据，作者和开源地址优先用元数据。
+func aboutMessage(meta fyne.AppMetadata) string {
+	version := strings.TrimSpace(meta.Version)
+	if version == "" {
+		version = "未知"
+	}
+	if meta.Build > 0 {
+		version = fmt.Sprintf("%s (%d)", version, meta.Build)
+	}
+	author := appAuthor
+	source := appSource
+	if meta.Custom != nil {
+		if v := strings.TrimSpace(meta.Custom["Author"]); v != "" {
+			author = v
+		}
+		if v := strings.TrimSpace(meta.Custom["Source"]); v != "" {
+			source = v
+		}
+	}
+	return "版本：" + version + "\n作者：" + author + "\n开源：" + source + "\n\n全局快捷键 Ctrl+Alt+M 显示或隐藏窗口；关闭窗口即退出程序。"
+}
 
 const (
 	prefWidth  = "window.width"

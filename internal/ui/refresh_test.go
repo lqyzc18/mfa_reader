@@ -1,9 +1,12 @@
 package ui
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"fyne.io/fyne/v2"
 )
 
 func TestRefreshGateWakesOnShow(t *testing.T) {
@@ -47,4 +50,24 @@ func TestTickSkipsWhenHidden(t *testing.T) {
 		gate:    gate,
 	}
 	r.tick(func() bool { return false })
+}
+
+func TestAboutMessage(t *testing.T) {
+	got := aboutMessage(fyne.AppMetadata{
+		Version: "2.9.0",
+		Build:   20,
+		Custom: map[string]string{
+			"Author": "lqyzc18",
+			"Source": "https://github.com/lqyzc18/mfa_reader",
+		},
+	})
+	want := "版本：2.9.0 (20)\n作者：lqyzc18\n开源：https://github.com/lqyzc18/mfa_reader\n\n全局快捷键 Ctrl+Alt+M 显示或隐藏窗口；关闭窗口即退出程序。"
+	if got != want {
+		t.Fatalf("aboutMessage() = %q, want %q", got, want)
+	}
+
+	fallback := aboutMessage(fyne.AppMetadata{Version: "2.9.0", Build: 3})
+	if !strings.Contains(fallback, "作者："+appAuthor) || !strings.Contains(fallback, "开源："+appSource) {
+		t.Fatalf("missing default author or source: %q", fallback)
+	}
 }

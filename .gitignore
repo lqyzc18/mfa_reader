@@ -1,0 +1,12 @@
+/mfa.txt
+/bin
+mfa_reader.exe
+虚拟MFA.exe
+/mfa.json
+/mfa.json.tmp
+/mfa.json.corrupt-*
+/cmd.txt
+/coverage
+/coverage.out
+/fyne_metadata_init.go
+/.workbuddy/

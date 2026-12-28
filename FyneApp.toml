@@ -4,8 +4,8 @@ Website = "https://github.com/lqyzc18/"
 Icon = "icon.png"
 Name = "虚拟MFA"
 ID = "com.lqyzc18.mfa_reader"
-Version = "2.9.0"
-Build = 22
+Version = "2.10.0"
+Build = 24
 
 [Development]
 Author = "lqyzc18"

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"strconv"
 	"time"
@@ -73,7 +74,7 @@ func showImportDialog(ctx *appContext) {
 
 	shotBtn := widget.NewButton("从屏幕截图导入二维码", func() {
 		d.Hide()
-		go captureAndImport(ctx)
+		ctx.startCapture(qrscan.FromDisplays, ctx.importCapture)
 	})
 
 	bakBtn := widget.NewButton("从 JSON 备份导入", func() {
@@ -125,35 +126,61 @@ func finishImport(ctx *appContext, parent dialog.Dialog, accs []model.MFAAccount
 	ctx.showToast(formatImportResult(added, skipped))
 }
 
-// captureAndImport 隐藏窗口后截屏识别二维码。
-// 隐藏后合成器需要一次刷新才停止绘制，因此首次识别失败时会重试，避免截到窗口残影。
-func captureAndImport(ctx *appContext) {
-	fyne.Do(func() { ctx.window.Hide() })
-	time.Sleep(captureHideDelay)
-
-	var text string
-	var err error
-	for attempt := 0; attempt < captureAttempts; attempt++ {
-		if text, err = qrscan.FromDisplays(); err == nil {
-			break
-		}
-		time.Sleep(captureRetryDelay)
+// 截图期间用户主动唤回或关闭窗口时，停止重试并丢弃迟到的结果。
+func (ctx *appContext) stopCapture() {
+	if ctx.cancelCapture != nil {
+		ctx.cancelCapture()
+		ctx.cancelCapture = nil
 	}
+}
 
-	fyne.Do(func() {
-		ctx.window.Show()
-		ctx.window.RequestFocus()
-		if err != nil {
-			dialog.NewInformation("导入失败", err.Error(), ctx.window).Show()
+// 在 UI 线程先隐藏窗口，再开始计算截图等待时间。
+func (ctx *appContext) startCapture(capture func() (string, error), complete func(string, error)) {
+	if ctx.closed.Load() || ctx.cancelCapture != nil {
+		return
+	}
+	scan, cancel := context.WithCancel(context.Background())
+	ctx.cancelCapture = cancel
+	ctx.hideWindow()
+	go func() {
+		var text string
+		var err error
+		delay := captureHideDelay
+		for attempt := 0; attempt < captureAttempts; attempt++ {
+			select {
+			case <-scan.Done():
+				return
+			case <-time.After(delay):
+			}
+			if text, err = capture(); err == nil {
+				break
+			}
+			delay = captureRetryDelay
+		}
+		if scan.Err() != nil {
 			return
 		}
-		accs, perr := storage.ParseQRText(text)
-		if perr != nil {
-			dialog.NewInformation("导入失败", perr.Error(), ctx.window).Show()
-			return
-		}
-		finishImport(ctx, nil, accs)
-	})
+		fyne.Do(func() {
+			if scan.Err() != nil || ctx.closed.Load() {
+				return
+			}
+			ctx.showWindow()
+			complete(text, err)
+		})
+	}()
+}
+
+func (ctx *appContext) importCapture(text string, err error) {
+	if err != nil {
+		dialog.NewInformation("导入失败", err.Error(), ctx.window).Show()
+		return
+	}
+	accs, err := storage.ParseQRText(text)
+	if err != nil {
+		dialog.NewInformation("导入失败", err.Error(), ctx.window).Show()
+		return
+	}
+	finishImport(ctx, nil, accs)
 }
 
 func showExportDialog(ctx *appContext) {

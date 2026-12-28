@@ -33,12 +33,28 @@ func testAccountList(t testing.TB, accounts []model.MFAAccount) *accountList {
 	app.Settings().SetTheme(fyneTheme.DefaultTheme())
 	window := app.NewWindow("test")
 	t.Cleanup(window.Close)
-	l := newAccountList(&appContext{app: app, window: window, showToast: func(string) {}})
+	l := newAccountList(&appContext{app: app, window: window, gate: newRefreshGate(), showToast: func(string) {}})
+	l.ctx.resumeList = l.layoutRows
 	l.reload(accounts, "")
 	window.SetContent(l.view)
 	window.Resize(fyne.NewSize(400, 550))
 	window.Show()
 	return l
+}
+
+func TestWindowResumeUpdatesCardsBeforeShow(t *testing.T) {
+	l := testAccountList(t, listAccounts(10))
+	card := l.visible[0]
+	l.ctx.hideWindow()
+	card.lastIndex = -1
+	l.layoutRows()
+	if card.lastIndex != -1 {
+		t.Fatal("窗口隐藏时布局事件不应更新卡片")
+	}
+	l.ctx.showWindow()
+	if card.lastIndex == -1 || l.ctx.gate.hidden.Load() || len(l.ctx.gate.wake) == 0 {
+		t.Fatal("重新显示时应立即更新可见卡片并唤醒定时器")
+	}
 }
 
 func TestAccountListVisibleRows(t *testing.T) {

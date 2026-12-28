@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"image/color"
 	"strings"
 	"sync/atomic"
@@ -19,12 +20,16 @@ import (
 )
 
 type appContext struct {
-	app         fyne.App
-	window      fyne.Window
-	store       *storage.Store
-	searchEntry *widget.Entry
-	refreshNow  func()
-	showToast   func(string)
+	app           fyne.App
+	window        fyne.Window
+	store         *storage.Store
+	searchEntry   *widget.Entry
+	refreshNow    func()
+	resumeList    func()
+	showToast     func(string)
+	gate          *refreshGate
+	closed        atomic.Bool
+	cancelCapture context.CancelFunc
 }
 
 func (ctx *appContext) currentFilter() string {
@@ -36,18 +41,18 @@ func (ctx *appContext) currentFilter() string {
 
 func SetupMainWindow(a fyne.App, w fyne.Window, store *storage.Store) {
 	restoreWindowSize(w, a.Preferences())
-	gate := newRefreshGate()
-	attachDesktop(a, w, gate)
-	buildMainUI(a, w, store, gate)
+	ctx := &appContext{app: a, window: w, store: store, gate: newRefreshGate()}
+	buildMainUI(ctx)
+	attachDesktop(ctx)
 }
 
-func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *refreshGate) {
+func buildMainUI(ctx *appContext) {
+	a, myWindow := ctx.app, ctx.window
 	stopCh := make(chan struct{})
-	var windowClosed atomic.Bool
 
 	myWindow.SetOnClosed(func() {
+		ctx.stopWindow()
 		saveWindowState(myWindow, a.Preferences())
-		windowClosed.Store(true)
 		close(stopCh)
 	})
 
@@ -90,7 +95,7 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 
 	var toastSeq atomic.Uint64
 	showToast := func(msg string) {
-		if windowClosed.Load() {
+		if ctx.closed.Load() {
 			return
 		}
 		seq := toastSeq.Add(1)
@@ -102,7 +107,7 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 
 		time.AfterFunc(1200*time.Millisecond, func() {
 			fyne.Do(func() {
-				if windowClosed.Load() || toastSeq.Load() != seq {
+				if ctx.closed.Load() || toastSeq.Load() != seq {
 					return
 				}
 				toastBox.Hide()
@@ -112,15 +117,11 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 		})
 	}
 
-	ctx := &appContext{
-		app:         a,
-		window:      myWindow,
-		store:       store,
-		searchEntry: searchEntry,
-		showToast:   showToast,
-	}
+	ctx.searchEntry = searchEntry
+	ctx.showToast = showToast
 
 	list := newAccountList(ctx)
+	ctx.resumeList = list.layoutRows
 	ctx.refreshNow = func() {
 		list.reload(ctx.store.Snapshot(), ctx.currentFilter())
 	}
@@ -159,7 +160,7 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 	topBarContainer := container.NewPadded(topBar)
 
 	topArea := container.NewVBox(navBar, topBarContainer)
-	if store.ReadOnly() {
+	if ctx.store.ReadOnly() {
 		topArea.Add(readOnlyBanner())
 	}
 
@@ -174,8 +175,8 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 
 	myWindow.SetContent(mainContent)
 
-	refresher := &liveRefresher{gate: gate, refresh: list.tick}
-	go refresher.run(stopCh, windowClosed.Load)
+	refresher := &liveRefresher{gate: ctx.gate, refresh: list.tick}
+	go refresher.run(stopCh, ctx.closed.Load)
 }
 
 func (ctx *appContext) copyCode(code string, upcoming bool) {

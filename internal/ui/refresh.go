@@ -7,7 +7,7 @@ import (
 	"fyne.io/fyne/v2"
 )
 
-// refreshGate 在窗口被快捷键或托盘收起时停掉每秒的界面刷新。
+// refreshGate 在窗口隐藏时停掉每秒的界面刷新。
 // 卡片不在屏幕上时继续重绘只会占用 UI 线程；重新显示时立刻补一次。
 type refreshGate struct {
 	hidden atomic.Bool

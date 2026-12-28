@@ -3,15 +3,12 @@
 package singleinstance
 
 import (
-	"errors"
+	"log"
 	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
-
-// ErrAlreadyRunning 表示同名实例已在运行。
-var ErrAlreadyRunning = errors.New("已有实例在运行")
 
 var (
 	kernel32        = windows.NewLazySystemDLL("kernel32.dll")
@@ -40,4 +37,56 @@ func Acquire(name string) (func(), error) {
 			windows.CloseHandle(windows.Handle(handle))
 		})
 	}, nil
+}
+
+// Notify 通知原进程恢复窗口。仅还原原生窗口不会恢复 Fyne 的绘制和倒计时。
+func Notify(name string) error {
+	ptr, err := windows.UTF16PtrFromString(name + ".activate")
+	if err != nil {
+		return err
+	}
+	event, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, ptr)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(event)
+	return windows.SetEvent(event)
+}
+
+// Listen 用自动复位事件接收重复启动通知。停止时先唤醒等待线程，再释放句柄。
+func Listen(name string, activate func()) (func(), error) {
+	ptr, err := windows.UTF16PtrFromString(name + ".activate")
+	if err != nil {
+		return nil, err
+	}
+	event, err := windows.CreateEvent(nil, 0, 0, ptr)
+	if err != nil {
+		if event != 0 {
+			windows.CloseHandle(event)
+		}
+		return nil, err
+	}
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, err := windows.WaitForSingleObject(event, windows.INFINITE); err != nil {
+				log.Printf("[singleinstance] 等待唤醒失败: %v", err)
+				return
+			}
+			select {
+			case <-stop:
+				return
+			default:
+				activate()
+			}
+		}
+	}()
+	return sync.OnceFunc(func() {
+		close(stop)
+		windows.SetEvent(event)
+		<-done
+		windows.CloseHandle(event)
+	}), nil
 }

@@ -114,6 +114,10 @@ func (l *accountList) Layout(_ []fyne.CanvasObject, size fyne.Size) {
 }
 
 func (l *accountList) layoutRows() {
+	// Fyne 可能在隐藏后继续派发布局事件，等重新显示时再绑定卡片。
+	if l.ctx.gate.hidden.Load() || l.ctx.closed.Load() {
+		return
+	}
 	size := l.scroll.Size()
 	stride := l.rowSize.Height + fyneTheme.Padding()
 	first, end := 0, 0

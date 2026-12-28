@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"log"
 	"os"
 
 	"fyne.io/fyne/v2"
@@ -14,9 +15,6 @@ import (
 	"mfa_reader/internal/ui"
 	"mfa_reader/internal/winpos"
 )
-
-// singleInstanceName 是单实例互斥量名称，与 FyneApp.toml 中的应用 ID 保持一致。
-const singleInstanceName = `Local\com.lqyzc18.mfa_reader`
 
 func init() {
 	// 仅在用户未显式设置时给出 light 默认值，避免覆盖系统/用户主题偏好。
@@ -40,8 +38,12 @@ func init() {
 
 func main() {
 	// 只允许一个实例：两个实例各自持有内存副本，后写会覆盖先写，账号可能静默丢失。
-	release, err := singleinstance.Acquire(singleInstanceName)
+	release, err := singleinstance.Acquire(singleinstance.Name)
 	if errors.Is(err, singleinstance.ErrAlreadyRunning) {
+		if err := singleinstance.Notify(singleinstance.Name); err != nil {
+			log.Printf("[singleinstance] 通知原进程失败: %v", err)
+		}
+		// 还原最小化的窗口，也兼容尚未支持唤醒通知的旧版程序。
 		winpos.Activate(ui.WindowTitle)
 		return
 	}

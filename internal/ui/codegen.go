@@ -80,7 +80,7 @@ func formatTOTPCode(code string, digits int, err error) string {
 }
 
 // codeGen 按「参数 + 周期序号」缓存生成的验证码：同一周期内重复渲染不再重复计算 HMAC。
-// 供 UI 线程（首屏/搜索渲染）与刷新 goroutine 共用，是验证码生成的唯一入口。
+// 列表展示和点击复制共用同一份缓存。
 type codeGen struct {
 	mu    sync.Mutex
 	cache map[codeRequest]codeEntry
@@ -98,6 +98,12 @@ func newCodeGen() *codeGen {
 	return &codeGen{cache: make(map[codeRequest]codeEntry)}
 }
 
+func (g *codeGen) reset() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clear(g.cache)
+}
+
 // Text 返回 req 在 now 所属周期内的格式化验证码。
 func (g *codeGen) Text(req codeRequest, now time.Time) string {
 	index := periodOf(now, req.period)
@@ -105,7 +111,8 @@ func (g *codeGen) Text(req codeRequest, now time.Time) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if e, ok := g.cache[req]; ok && e.index == index {
+	e, ok := g.cache[req]
+	if ok && e.index == index {
 		return e.text
 	}
 	code, err := totp.GenerateCodeCustom(req.secret, now, totp.ValidateOpts{
@@ -114,23 +121,26 @@ func (g *codeGen) Text(req codeRequest, now time.Time) string {
 		Algorithm: algorithmOf(req.algorithm),
 	})
 	text := formatTOTPCode(code, req.digits, err)
-	g.storeLocked(req, index, text)
+	if !ok && len(g.cache) >= codeCacheLimit {
+		g.evictLocked(now)
+	}
+	g.cache[req] = codeEntry{index: index, text: text}
 	return text
 }
 
-// storeLocked 写入缓存；达到上限时优先淘汰已过期周期的条目，仍满则整体重置。
-func (g *codeGen) storeLocked(req codeRequest, index int64, text string) {
-	if len(g.cache) >= codeCacheLimit {
-		for k, v := range g.cache {
-			if v.index != index {
-				delete(g.cache, k)
-			}
+// 不同刷新周期的序号不能直接比较。优先回收已过期的码，仍满时只腾出一个位置。
+func (g *codeGen) evictLocked(now time.Time) {
+	for req, entry := range g.cache {
+		if entry.index < periodOf(now, req.period) {
+			delete(g.cache, req)
 		}
 	}
 	if len(g.cache) >= codeCacheLimit {
-		g.cache = make(map[codeRequest]codeEntry)
+		for req := range g.cache {
+			delete(g.cache, req)
+			break
+		}
 	}
-	g.cache[req] = codeEntry{index: index, text: text}
 }
 
 // algorithmOf 把数据文件中的算法名换算为库的枚举，未知取值回落到 SHA1。

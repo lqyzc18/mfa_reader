@@ -3,7 +3,6 @@ package ui
 import (
 	"image/color"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -60,7 +59,7 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 	title.TextStyle = fyne.TextStyle{Bold: true}
 	title.Alignment = fyne.TextAlignCenter
 
-	subtitle := canvas.NewText("您的两步验证码", color.RGBA{R: 255, G: 255, B: 255, A: 200})
+	subtitle := canvas.NewText("您的两步验证码", color.White)
 	subtitle.TextSize = 13
 	subtitle.Alignment = fyne.TextAlignCenter
 
@@ -113,25 +112,6 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 		})
 	}
 
-	listVBox := container.NewVBox()
-	gen := newCodeGen()
-
-	emptyHint := canvas.NewText("暂无账号，点击右上角「添加」开始使用", theme.TextSecondary)
-	emptyHint.TextSize = 14
-	emptyHint.Alignment = fyne.TextAlignCenter
-	emptyHint.Hide()
-
-	emptySearchHint := canvas.NewText("没有匹配的账号", theme.TextSecondary)
-	emptySearchHint.TextSize = 14
-	emptySearchHint.Alignment = fyne.TextAlignCenter
-	emptySearchHint.Hide()
-
-	listStack := container.NewStack(
-		container.NewCenter(emptyHint),
-		container.NewCenter(emptySearchHint),
-		listVBox,
-	)
-
 	ctx := &appContext{
 		app:         a,
 		window:      myWindow,
@@ -140,115 +120,9 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 		showToast:   showToast,
 	}
 
-	var cardsMu sync.RWMutex
-	cards := []*accountCard{}
-
-	// scrollList 在列表容器组装后赋值；重建列表时用它保留滚动位置。
-	var scrollList *container.Scroll
-
-	// renderList 重建账号列表；preserveScroll 为 true 时保持当前滚动位置
-	// （置顶、移动、编辑等原地操作），false 时回到列表顶部（搜索条件变化）。
-	var renderList func(filter string, preserveScroll bool)
-	renderList = func(filter string, preserveScroll bool) {
-		var keepOffset float32
-		if preserveScroll && scrollList != nil {
-			keepOffset = scrollList.Offset.Y
-		}
-
-		accountsCopy := ctx.store.Snapshot()
-		now := time.Now()
-		// 先在锁外把卡片造好，再一次性换上。Container.Add 每次都会 Refresh，
-		// 搜索、置顶时账号一多就会把同一棵树重绘很多遍。
-		roots := make([]fyne.CanvasObject, 0, len(accountsCopy))
-		nextCards := make([]*accountCard, 0, len(accountsCopy))
-
-		for _, acc := range accountsCopy {
-			if !acc.MatchName(filter) {
-				continue
-			}
-
-			currentAcc := acc
-			card, root := newAccountCard(accountCardOptions{
-				account: currentAcc,
-				gen:     gen,
-				now:     now,
-				canvas:  myWindow.Canvas(),
-				onCopy: func(code string, upcoming bool) {
-					myWindow.Clipboard().SetContent(strings.ReplaceAll(code, " ", ""))
-					if upcoming {
-						showToast("即将刷新，已复制下一组 " + code)
-						return
-					}
-					showToast("已复制 " + code)
-				},
-				onDelete: func() {
-					dialog.ShowConfirm("删除确认", "确定要删除账号「"+currentAcc.AccountName+"」吗？", func(b bool) {
-						if !b {
-							return
-						}
-						if err := ctx.store.Delete(currentAcc.AccountName, currentAcc.Secret); err != nil {
-							dialog.NewInformation("错误", "保存失败: "+err.Error(), myWindow).Show()
-							return
-						}
-						showToast("已删除「" + currentAcc.AccountName + "」")
-						ctx.refreshNow()
-					}, myWindow)
-				},
-				onEdit: func() {
-					showEditAccountDialog(ctx, currentAcc)
-				},
-				onPin: func() {
-					if err := ctx.store.TogglePin(currentAcc.AccountName, currentAcc.Secret); err != nil {
-						dialog.NewInformation("错误", err.Error(), myWindow).Show()
-						return
-					}
-					ctx.refreshNow()
-				},
-				onMoveUp: func() {
-					moveAccount(ctx, currentAcc, -1, "已在分组顶部")
-				},
-				onMoveDown: func() {
-					moveAccount(ctx, currentAcc, 1, "已在分组底部")
-				},
-			})
-			roots = append(roots, root)
-			nextCards = append(nextCards, card)
-		}
-
-		cardsMu.Lock()
-		cards = nextCards
-		cardsMu.Unlock()
-		listVBox.Objects = roots
-
-		emptyHint.Hide()
-		emptySearchHint.Hide()
-		switch {
-		case len(accountsCopy) == 0:
-			emptyHint.Show()
-		case len(nextCards) == 0:
-			emptySearchHint.Show()
-		}
-
-		listVBox.Refresh()
-		listStack.Refresh()
-
-		if scrollList != nil {
-			scrollList.Offset.Y = keepOffset
-			scrollList.Refresh()
-		}
-	}
-
-	searchDebouncer := newDebouncer(150*time.Millisecond, func(s string) {
-		fyne.Do(func() {
-			if windowClosed.Load() {
-				return
-			}
-			renderList(s, false)
-		})
-	})
+	list := newAccountList(ctx)
 	ctx.refreshNow = func() {
-		searchDebouncer.cancel()
-		renderList(ctx.currentFilter(), true)
+		list.reload(ctx.store.Snapshot(), ctx.currentFilter())
 	}
 
 	addBtn := widget.NewButtonWithIcon("添加", fyneTheme.ContentAddIcon(), func() {
@@ -268,7 +142,7 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 		widget.ShowPopUpMenuAtRelativePosition(m, myWindow.Canvas(), fyne.NewPos(0, menuBtn.Size().Height), menuBtn)
 	})
 
-	renderList("", false)
+	ctx.refreshNow()
 
 	searchEntry.OnChanged = func(s string) {
 		if strings.TrimSpace(s) == "" {
@@ -276,10 +150,8 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 		} else {
 			clearSearchBtn.Show()
 		}
-		searchDebouncer.schedule(s)
+		list.render(s)
 	}
-
-	scrollList = container.NewVScroll(listStack)
 
 	searchContainer := container.NewPadded(searchEntry)
 	rightBtns := container.NewHBox(addBtn)
@@ -297,18 +169,55 @@ func buildMainUI(a fyne.App, myWindow fyne.Window, store *storage.Store, gate *r
 		topArea,
 		toastBar,
 		nil, nil,
-		scrollList,
+		list.view,
 	)
 
 	myWindow.SetContent(mainContent)
 
-	refresher := &liveRefresher{
-		cardsMu: &cardsMu,
-		cards:   &cards,
-		gen:     gen,
-		gate:    gate,
+	refresher := &liveRefresher{gate: gate, refresh: list.tick}
+	go refresher.run(stopCh, windowClosed.Load)
+}
+
+func (ctx *appContext) copyCode(code string, upcoming bool) {
+	ctx.app.Clipboard().SetContent(strings.ReplaceAll(code, " ", ""))
+	if upcoming {
+		ctx.showToast("即将刷新，已复制下一组 " + code)
+		return
 	}
-	go refresher.run(stopCh, func() bool { return windowClosed.Load() })
+	ctx.showToast("已复制 " + code)
+}
+
+// 菜单打开时固定操作的账号，滚动或搜索后卡片可能已被其他账号复用。
+func (ctx *appContext) accountMenu(acc model.MFAAccount) *fyne.Menu {
+	pinLabel := "置顶"
+	if acc.Pinned {
+		pinLabel = "取消置顶"
+	}
+	return fyne.NewMenu("",
+		fyne.NewMenuItem(pinLabel, func() {
+			if err := ctx.store.TogglePin(acc.AccountName, acc.Secret); err != nil {
+				dialog.NewInformation("错误", err.Error(), ctx.window).Show()
+				return
+			}
+			ctx.refreshNow()
+		}),
+		fyne.NewMenuItem("上移", func() { moveAccount(ctx, acc, -1, "已在分组顶部") }),
+		fyne.NewMenuItem("下移", func() { moveAccount(ctx, acc, 1, "已在分组底部") }),
+		fyne.NewMenuItem("编辑", func() { showEditAccountDialog(ctx, acc) }),
+		fyne.NewMenuItem("删除", func() {
+			dialog.ShowConfirm("删除确认", "确定要删除账号「"+acc.AccountName+"」吗？", func(ok bool) {
+				if !ok {
+					return
+				}
+				if err := ctx.store.Delete(acc.AccountName, acc.Secret); err != nil {
+					dialog.NewInformation("错误", "保存失败: "+err.Error(), ctx.window).Show()
+					return
+				}
+				ctx.showToast("已删除「" + acc.AccountName + "」")
+				ctx.refreshNow()
+			}, ctx.window)
+		}),
+	)
 }
 
 // moveAccount 在同一置顶分组内移动账号；已在边界或跨分组时给出轻提示，避免「点了没反应」。

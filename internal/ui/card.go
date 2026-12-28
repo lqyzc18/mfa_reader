@@ -17,131 +17,68 @@ import (
 
 const cardWidth float32 = 380
 
-// accountCard 保存单条账号的显示状态，由 liveRefresher 每秒驱动刷新。
-// 每张卡片持有自己的主题实例，进度条颜色随时间独立变化，互不影响。
+// accountCard 由列表复用，账号和控件只在 UI 线程更新。
 type accountCard struct {
+	root        *fyne.Container
+	account     model.MFAAccount
 	req         codeRequest
-	period      int
+	title       *widget.Label
+	copyHint    *canvas.Text
 	mfaTheme    *theme.MFATheme
 	codeLabel   *widget.Label
 	codeText    string
 	progress    *widget.ProgressBar
 	remainLabel *canvas.Text
-
-	barValue  float64
-	lastColor color.Color
-	// remain 是当前周期剩余秒数，只在 UI 线程更新和读取。
-	remain int
-	// lastIndex 记录已出码的周期序号，由刷新 goroutine 独占读写。
-	lastIndex int64
+	remain      int
+	lastIndex   int64
 }
 
-type accountCardOptions struct {
-	account    model.MFAAccount
-	gen        *codeGen
-	now        time.Time
-	canvas     fyne.Canvas
-	onCopy     func(code string, upcoming bool)
-	onDelete   func()
-	onEdit     func()
-	onPin      func()
-	onMoveUp   func()
-	onMoveDown func()
-}
-
-// newAccountCard 构建一张账号卡片并返回可放入列表的根容器。
-func newAccountCard(o accountCardOptions) (*accountCard, fyne.CanvasObject) {
-	now := o.now
-	req := requestFor(o.account)
-	remain := remainingSeconds(now, req.period)
-	progressVal := progressRatio(remain, req.period)
-
-	card := &accountCard{
-		req:       req,
-		period:    req.period,
-		mfaTheme:  theme.NewMFATheme(),
-		codeText:  o.gen.Text(req, now),
-		lastColor: theme.GetProgressColor(progressVal),
-		remain:    remain,
-		lastIndex: periodOf(now, req.period),
-	}
-	card.mfaTheme.SetPrimaryColor(card.lastColor)
-
-	card.codeLabel = widget.NewLabel(card.codeText)
+func newAccountCard(ctx *appContext, gen *codeGen) *accountCard {
+	card := &accountCard{mfaTheme: theme.NewMFATheme()}
+	card.codeLabel = widget.NewLabel("0000 0000")
 	card.codeLabel.Alignment = fyne.TextAlignCenter
 	card.codeLabel.TextStyle = fyne.TextStyle{Bold: true, Monospace: true}
 
-	copyHintText := "点击验证码复制"
-	if summary := o.account.ParamsSummary(); summary != "" {
-		copyHintText += " · " + summary
-	}
-	copyHint := canvas.NewText(copyHintText, theme.TextSecondary)
-	copyHint.TextSize = 11
-	copyHint.Alignment = fyne.TextAlignCenter
+	card.copyHint = canvas.NewText("点击验证码复制", fyneTheme.Color(fyneTheme.ColorNamePlaceHolder))
+	card.copyHint.TextSize = 11
+	card.copyHint.Alignment = fyne.TextAlignCenter
 
 	copyBtn := widget.NewButton("", func() {
-		code, upcoming := card.copyCode(o.gen, time.Now())
-		if code == "" {
-			return
+		code, upcoming := card.copyCode(gen, time.Now())
+		if code != "" {
+			ctx.copyCode(code, upcoming)
 		}
-		o.onCopy(code, upcoming)
 	})
 	copyBtn.Importance = widget.LowImportance
 
 	clickableCode := container.NewStack(
 		copyBtn,
-		container.NewPadded(container.NewVBox(card.codeLabel, copyHint)),
+		container.NewPadded(container.NewVBox(card.codeLabel, card.copyHint)),
 	)
 	largeLabel := container.NewThemeOverride(clickableCode, card.mfaTheme)
 
 	card.progress = widget.NewProgressBar()
-	card.progress.Min = 0
-	card.progress.Max = 1
-	card.progress.SetValue(progressVal)
-	card.barValue = progressVal
 	card.progress.TextFormatter = func() string { return "" }
-
-	card.remainLabel = canvas.NewText(formatRemain(remain), theme.RemainTextColor(progressVal))
+	card.remainLabel = canvas.NewText("600s", fyneTheme.Color(fyneTheme.ColorNameForeground))
 	card.remainLabel.TextSize = 12
 	card.remainLabel.Alignment = fyne.TextAlignTrailing
 
-	progressRow := container.NewBorder(nil, nil, nil, card.remainLabel,
-		container.NewThemeOverride(card.progress, card.mfaTheme))
-
-	titleText := o.account.AccountName
-	if o.account.Pinned {
-		titleText = "★ " + titleText
-	}
+	progressRow := container.New(countdownLayout{card.remainLabel.MinSize()},
+		container.NewThemeOverride(card.progress, card.mfaTheme), card.remainLabel)
 
 	var more *widget.Button
 	more = widget.NewButtonWithIcon("", fyneTheme.MoreVerticalIcon(), func() {
-		pinLabel := "置顶"
-		if o.account.Pinned {
-			pinLabel = "取消置顶"
-		}
-		m := fyne.NewMenu("",
-			fyne.NewMenuItem(pinLabel, o.onPin),
-			fyne.NewMenuItem("上移", o.onMoveUp),
-			fyne.NewMenuItem("下移", o.onMoveDown),
-			fyne.NewMenuItem("编辑", o.onEdit),
-			fyne.NewMenuItem("删除", o.onDelete),
-		)
-		c := o.canvas
-		if c == nil {
-			c = fyne.CurrentApp().Driver().CanvasForObject(more)
-		}
-		if c != nil {
-			widget.ShowPopUpMenuAtRelativePosition(m, c, fyne.NewPos(0, more.Size().Height), more)
-		}
+		menu := ctx.accountMenu(card.account)
+		widget.ShowPopUpMenuAtRelativePosition(menu, ctx.window.Canvas(), fyne.NewPos(0, more.Size().Height), more)
 	})
 	more.Importance = widget.LowImportance
 
-	header := container.NewBorder(nil, nil, nil, more,
-		widget.NewLabelWithStyle(titleText, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
-
+	card.title = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	card.title.Truncation = fyne.TextTruncateEllipsis
+	header := container.NewBorder(nil, nil, nil, more, card.title)
 	content := container.NewVBox(header, largeLabel, progressRow)
 
-	bg := canvas.NewRectangle(theme.CardBg)
+	bg := canvas.NewRectangle(fyneTheme.Color(fyneTheme.ColorNameOverlayBackground))
 	bg.CornerRadius = 12
 	bg.Shadow = canvas.Shadow{
 		Variant:    canvas.DropShadow,
@@ -151,71 +88,91 @@ func newAccountCard(o accountCardOptions) (*accountCard, fyne.CanvasObject) {
 	}
 	bg.SetMinSize(fyne.NewSize(cardWidth, 0))
 
-	root := container.NewPadded(container.NewStack(bg, container.NewPadded(content)))
-	return card, root
+	card.root = container.NewPadded(container.NewStack(bg, container.NewPadded(content)))
+	return card
 }
 
-// copyCode 返回应写入剪贴板的验证码。
-// 当前码即将过期时改为下一周期的码，并标记 upcoming，便于提示用户。
+// 倒计时按最长的 600s 预留宽度，位数变化时进度条不会跳动。
+type countdownLayout struct {
+	labelSize fyne.Size
+}
+
+func (l countdownLayout) MinSize([]fyne.CanvasObject) fyne.Size {
+	return l.labelSize.AddWidthHeight(32, 8)
+}
+
+func (l countdownLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	const barHeight = 6
+	bar, label := objects[0], objects[1]
+	gap := fyneTheme.Padding() * 2
+	right := size.Width - gap - l.labelSize.Width
+	label.Move(fyne.NewPos(right, 0))
+	label.Resize(fyne.NewSize(l.labelSize.Width, size.Height))
+	bar.Move(fyne.NewPos(gap, (size.Height-barHeight)/2))
+	bar.Resize(fyne.NewSize(max(0, right-2*gap), barHeight))
+}
+
+func (c *accountCard) bind(acc model.MFAAccount, gen *codeGen, now time.Time) {
+	if c.account != acc || c.codeText == "" {
+		c.account = acc
+		c.req = requestFor(acc)
+		title := acc.AccountName
+		if acc.Pinned {
+			title = "★ " + title
+		}
+		c.title.SetText(title)
+		hint := "点击验证码复制"
+		if summary := acc.ParamsSummary(); summary != "" {
+			hint += " · " + summary
+		}
+		if c.copyHint.Text != hint {
+			c.copyHint.Text = hint
+			c.copyHint.Refresh()
+		}
+		c.codeText = ""
+	}
+	c.update(gen, now)
+}
+
+func (c *accountCard) update(gen *codeGen, now time.Time) {
+	if index := periodOf(now, c.req.period); c.codeText == "" || c.lastIndex != index {
+		c.lastIndex = index
+		c.codeText = gen.Text(c.req, now)
+		c.codeLabel.SetText(c.codeText)
+	}
+	remain := remainingSeconds(now, c.req.period)
+	ratio := progressRatio(remain, c.req.period)
+	if remain != c.remain || c.progress.Value != ratio {
+		c.setCountdown(ratio, remain)
+	}
+}
+
+// 点击可能早于本秒的界面刷新，按点击时间选码，避免跨周期时多跳一组。
 func (c *accountCard) copyCode(gen *codeGen, now time.Time) (string, bool) {
 	if c.codeText == "" || c.codeText == "Error" {
 		return "", false
 	}
-	if gen != nil && shouldCopyUpcoming(c.remain, c.period) {
-		nextAt := now.Add(time.Duration(normalizePeriod(c.period)) * time.Second)
-		if next := gen.Text(c.req, nextAt); next != "" && next != "Error" {
-			return next, true
-		}
+	remain := remainingSeconds(now, c.req.period)
+	upcoming := shouldCopyUpcoming(remain, c.req.period)
+	if upcoming {
+		now = now.Add(time.Duration(remain) * time.Second)
 	}
-	return c.codeText, false
+	code := gen.Text(c.req, now)
+	if code == "" || code == "Error" {
+		return "", false
+	}
+	return code, upcoming
 }
 
-// apply 应用一次刷新结果（UI 线程调用）。
-func (c *accountCard) apply(code string, newCode bool, ratio float64, remain int) {
-	if newCode {
-		c.SetCode(code)
-	}
-	c.setCountdown(ratio, remain)
-}
-
-// SetCode 更新验证码显示（UI 线程调用）。
-func (c *accountCard) SetCode(text string) {
-	if c.codeText == text {
-		return
-	}
-	c.codeText = text
-	c.codeLabel.SetText(text)
-}
-
-// setCountdown 更新进度条与剩余秒数显示（UI 线程调用）。
-// 只在取值变化时刷新对应控件，减少无谓重绘。
 func (c *accountCard) setCountdown(value float64, remain int) {
-	c.remain = remain
-	if value != c.barValue {
-		c.barValue = value
+	if c.progress.Value != value {
+		c.mfaTheme.SetPrimaryColor(theme.GetProgressColor(value))
 		c.progress.SetValue(value)
 	}
-
-	if c.remainLabel != nil {
-		changed := false
-		if remainText := formatRemain(remain); c.remainLabel.Text != remainText {
-			c.remainLabel.Text = remainText
-			changed = true
-		}
-		if color := theme.RemainTextColor(value); color != c.remainLabel.Color {
-			c.remainLabel.Color = color
-			changed = true
-		}
-		if changed {
-			c.remainLabel.Refresh()
-		}
-	}
-
-	if color := theme.GetProgressColor(value); color != c.lastColor {
-		c.lastColor = color
-		c.mfaTheme.SetPrimaryColor(color)
-		c.progress.Refresh()
-	}
+	c.remain = remain
+	c.remainLabel.Text = formatRemain(remain)
+	c.remainLabel.Color = theme.RemainTextColor(value)
+	c.remainLabel.Refresh()
 }
 
 func formatRemain(remain int) string {

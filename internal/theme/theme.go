@@ -71,8 +71,6 @@ var (
 	SuccessGreen  = color.RGBA{R: 76, G: 175, B: 80, A: 255}
 	WarningYellow = color.RGBA{R: 255, G: 193, B: 7, A: 255}
 	AlertRed      = color.RGBA{R: 244, G: 67, B: 54, A: 255}
-	CardBg        = color.RGBA{R: 255, G: 255, B: 255, A: 255}
-	TextSecondary = color.RGBA{R: 117, G: 117, B: 117, A: 255}
 )
 
 // MFATheme 自定义主题，用于放大字体和动态改变进度条颜色
@@ -83,7 +81,7 @@ type MFATheme struct {
 }
 
 func NewMFATheme() *MFATheme {
-	return &MFATheme{Theme: th.DefaultTheme()}
+	return &MFATheme{Theme: th.Current()}
 }
 
 func (m *MFATheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
@@ -137,5 +135,5 @@ func RemainTextColor(progress float64) color.Color {
 	if progress <= lowRatio {
 		return AlertRed
 	}
-	return TextSecondary
+	return th.Color(th.ColorNameForeground)
 }

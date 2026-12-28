@@ -2,8 +2,9 @@ package ui
 
 import (
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -40,16 +41,42 @@ func TestTickSkipsWhenHidden(t *testing.T) {
 	gate := newRefreshGate()
 	gate.setHidden(true)
 
-	// 若隐藏检查失效，循环会碰到这张空卡片并 panic。
-	cards := []*accountCard{nil}
-	var mu sync.RWMutex
 	r := &liveRefresher{
-		cardsMu: &mu,
-		cards:   &cards,
-		gen:     newCodeGen(),
 		gate:    gate,
+		refresh: func(time.Time) { t.Fatal("窗口隐藏时不应刷新") },
 	}
 	r.tick(func() bool { return false })
+}
+
+func TestRefreshResumesAndStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := newRefreshGate()
+		gate.setHidden(true)
+		stop := make(chan struct{})
+		var calls atomic.Int32
+		r := &liveRefresher{gate: gate, refresh: func(time.Time) { calls.Add(1) }}
+		go r.run(stop, func() bool { return false })
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if calls.Load() != 0 {
+			close(stop)
+			t.Fatal("隐藏时不应刷新")
+		}
+		gate.setHidden(false)
+		synctest.Wait()
+		if calls.Load() != 1 {
+			close(stop)
+			t.Fatal("显示后应立即刷新一次")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		close(stop)
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		if n := calls.Load(); n != 2 {
+			t.Fatalf("关闭前应再刷新一次，关闭后应停止，共刷新 %d 次", n)
+		}
+	})
 }
 
 func TestAboutMessage(t *testing.T) {

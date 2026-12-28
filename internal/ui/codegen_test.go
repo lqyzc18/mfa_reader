@@ -161,6 +161,22 @@ func TestShouldCopyUpcoming(t *testing.T) {
 	}
 }
 
+func TestCodeCacheMixedPeriods(t *testing.T) {
+	now := time.Unix(120, 0)
+	g := newCodeGen()
+	long := requestFor(model.MFAAccount{Secret: "JBSWY3DPEHPK3PXP", Period: 60})
+	current := g.Text(long, now)
+	for i := 1; i < codeCacheLimit; i++ {
+		req := codeRequest{secret: fmt.Sprint(i), period: 30}
+		g.cache[req] = codeEntry{index: periodOf(now, 30) - 1}
+	}
+	short := requestFor(model.MFAAccount{Secret: "ABCDEFGHIJKLMNOP"})
+	g.Text(short, now)
+	if len(g.cache) != 2 || g.cache[long].text != current {
+		t.Fatal("回收过期缓存时应保留仍然有效的长周期验证码")
+	}
+}
+
 func TestCopyCode(t *testing.T) {
 	const secret = "JBSWY3DPEHPK3PXP"
 	g := newCodeGen()
@@ -168,7 +184,7 @@ func TestCopyCode(t *testing.T) {
 	now := time.Unix(1000045, 0) // 1000045 % 30 == 25，剩余 5 秒
 	req := requestFor(model.MFAAccount{Secret: secret})
 	current := g.Text(req, now)
-	card := &accountCard{req: req, period: req.period, codeText: current, remain: remainingSeconds(now, req.period)}
+	card := &accountCard{req: req, codeText: current, remain: remainingSeconds(now, req.period)}
 	got, upcoming := card.copyCode(g, now)
 	next := g.Text(req, now.Add(30*time.Second))
 	if !upcoming || got != next || got == current {
@@ -177,7 +193,7 @@ func TestCopyCode(t *testing.T) {
 
 	start := time.Unix(1000020, 0) // 周期起点，剩余 30 秒
 	current = g.Text(req, start)
-	card = &accountCard{req: req, period: req.period, codeText: current, remain: remainingSeconds(start, req.period)}
+	card = &accountCard{req: req, codeText: current, remain: remainingSeconds(start, req.period)}
 	got, upcoming = card.copyCode(g, start)
 	if upcoming || got != current {
 		t.Fatalf("剩余充足时应复制当前码：got %q upcoming=%v current %q", got, upcoming, current)
@@ -186,15 +202,46 @@ func TestCopyCode(t *testing.T) {
 	shortReq := requestFor(model.MFAAccount{Secret: secret, Period: 5})
 	shortNow := time.Unix(1000004, 0) // 剩余 1 秒，但周期只有 5 秒
 	current = g.Text(shortReq, shortNow)
-	card = &accountCard{req: shortReq, period: shortReq.period, codeText: current, remain: remainingSeconds(shortNow, shortReq.period)}
+	card = &accountCard{req: shortReq, codeText: current, remain: remainingSeconds(shortNow, shortReq.period)}
 	got, upcoming = card.copyCode(g, shortNow)
 	if upcoming || got != current {
 		t.Fatalf("短周期应仍复制当前码：got %q upcoming=%v current %q", got, upcoming, current)
 	}
 
-	card = &accountCard{req: req, period: req.period, codeText: "Error", remain: 1}
+	card = &accountCard{req: req, codeText: "Error", remain: 1}
 	if got, upcoming = card.copyCode(g, now); got != "" || upcoming {
 		t.Fatalf("Error 不应复制：got %q upcoming=%v", got, upcoming)
+	}
+}
+
+func TestCopyCodeUsesClickTime(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		period         int
+		shown, clicked int64
+		wantAt         int64
+		wantUpcoming   bool
+	}{
+		{"刚换码", 30, 29, 30, 30, false},
+		{"刚进入最后五秒", 30, 24, 25, 30, true},
+		{"休眠后恢复", 60, 10, 185, 180, false},
+		{"短周期换码", 5, 4, 5, 5, false},
+		{"系统时间回调", 30, 59, 12, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newCodeGen()
+			req := requestFor(model.MFAAccount{Secret: "JBSWY3DPEHPK3PXP", Period: tc.period})
+			shown := time.Unix(tc.shown, 0)
+			card := &accountCard{
+				req: req, codeText: g.Text(req, shown),
+				remain: remainingSeconds(shown, req.period),
+			}
+			got, upcoming := card.copyCode(g, time.Unix(tc.clicked, 0))
+			want := g.Text(req, time.Unix(tc.wantAt, 0))
+			if got != want || upcoming != tc.wantUpcoming {
+				t.Fatalf("复制结果 = %q, upcoming=%v，期望 %q, upcoming=%v", got, upcoming, want, tc.wantUpcoming)
+			}
+		})
 	}
 }
 

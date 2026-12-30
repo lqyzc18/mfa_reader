@@ -36,6 +36,13 @@ func TestParseImportTextJSONAndLines(t *testing.T) {
 	}
 }
 
+func TestParseImportTextJSONWithBOM(t *testing.T) {
+	accs, err := ParseImportText("\ufeff[{\"accountName\":\"A\",\"secret\":\"JBSWY3DPEHPK3PXP\"}]")
+	if err != nil || len(accs) != 1 || accs[0].AccountName != "A" {
+		t.Fatalf("带 UTF-8 BOM 的 JSON 导入失败: %v %v", accs, err)
+	}
+}
+
 func TestParseQRTextSecret(t *testing.T) {
 	accs, err := ParseQRText("jbsw y3dp ehpk 3pxp")
 	if err != nil || len(accs) != 1 {

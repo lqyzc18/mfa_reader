@@ -30,7 +30,8 @@ func ParseQRText(text string) ([]model.MFAAccount, error) {
 
 // ParseImportText 解析 otpauth URI、多行文本或明文 JSON 账号数组。
 func ParseImportText(text string) ([]model.MFAAccount, error) {
-	text = strings.TrimSpace(text)
+	// 和文件导入保持一致，兼容记事本等编辑器写入的 UTF-8 BOM。
+	text = strings.TrimSpace(string(trimBOM([]byte(text))))
 	if text == "" {
 		return nil, fmt.Errorf("导入内容为空")
 	}

@@ -55,6 +55,11 @@ func showImportDialog(ctx *appContext) {
 				defer rc.Close()
 				text, decErr := qrscan.FromReader(rc)
 				fyne.Do(func() {
+					// 文件解码在后台进行，窗口可能已在此期间关闭。
+					// 丢弃迟到结果，避免退出后弹窗或继续写入数据。
+					if ctx.closed.Load() {
+						return
+					}
 					if decErr != nil {
 						dialog.NewInformation("导入失败", decErr.Error(), ctx.window).Show()
 						return
@@ -114,6 +119,9 @@ func showImportDialog(ctx *appContext) {
 
 // finishImport 统一收尾：写入账号、关闭父对话框并提示结果。
 func finishImport(ctx *appContext, parent dialog.Dialog, accs []model.MFAAccount) {
+	if ctx.closed.Load() {
+		return
+	}
 	added, skipped, err := ctx.store.Import(accs)
 	if err != nil {
 		dialog.NewInformation("导入失败", err.Error(), ctx.window).Show()

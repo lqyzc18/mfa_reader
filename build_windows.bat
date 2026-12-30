@@ -18,7 +18,7 @@ if %errorlevel% equ 0 (
 if "%FYNE_CMD%"=="" (
     echo [错误] fyne.exe 未找到！
     echo 请先安装 Fyne 工具链：
-    echo   go install fyne.io/fyne/v2/cmd/fyne@latest
+    echo   go install fyne.io/tools/cmd/fyne@v1.7.2
     echo.
     pause
     exit /b 1
@@ -36,7 +36,7 @@ if exist "mfa_reader.exe" (
 
 echo [步骤 2/2] 正在打包 Windows 版本...
 echo.
-"%FYNE_CMD%" package -os windows -icon icon.png
+"%FYNE_CMD%" package -os windows -icon icon.png --release
 
 if %errorlevel% neq 0 (
     echo.
